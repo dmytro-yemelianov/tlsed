@@ -1,0 +1,23 @@
+{
+  "passed": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "cargo test --locked --workspace --all-targets",
+    "cargo test --locked --workspace --doc",
+    "cargo test --locked --release -p tls-client --tests",
+    "lake build (lean/)",
+    "lake build (verification/aeneas/)",
+    "python3 verification/check_proof_sources.py",
+    "python3 verification/check_translation.py",
+    "python3 verification/check_models.py --report target/review-fixes-2026-10-17/model-comparison.json",
+    "python3 verification/check_axioms.py",
+    "cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check",
+    "cargo clippy --manifest-path fuzz/Cargo.toml --locked --bins -- -D warnings"
+  ],
+  "regression_tests": {
+    "peer_half_close_preserves_client_writes_and_key_updates": "failed on baseline, passes debug/release after fix; 3 suites x 3 fragment sizes; native rustls accepts remaining writes, KeyUpdate, explicit close",
+    "invalid_server_hello_legacy_version_sends_protocol_version_alert": "failed on baseline, passes debug/release after fix; normal SH and HRR x 4 invalid legacy versions; exact alert70 and terminal failure"
+  },
+  "theorems_audited": 171,
+  "notes": "No new linked proof of endpoint shutdown or hello parsing; existing translated guards unchanged. Fuzz targets compiled/linted; fuzz campaigns not rerun. Validation preceded performance timing. Commands recorded from this session; full validation stdout is in tool transcripts."
+}

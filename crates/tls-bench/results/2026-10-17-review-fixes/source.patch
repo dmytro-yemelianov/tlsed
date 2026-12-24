@@ -1,0 +1,325 @@
+diff --git a/crates/tls-client/src/lib.rs b/crates/tls-client/src/lib.rs
+index 38f6cb8..3418694 100644
+--- a/crates/tls-client/src/lib.rs
++++ b/crates/tls-client/src/lib.rs
+@@ -184,6 +184,8 @@ pub enum Status {
+     HandshakeProgress,
+     HandshakeComplete,
+     ApplicationData,
++    /// The peer closed its sending direction; local writes remain available
++    /// until the application calls `close_notify`.
+     Closed,
+     Failed,
+ }
+@@ -709,14 +711,9 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
+                     self.read_secret.take();
+                     self.plain_kind = None;
+                     zeroize_secret(plain);
+-                    if !self.write_closed {
+-                        self.close_notify()?;
+-                    }
+-                    Ok(if self.out_len != 0 {
+-                        Status::NeedOutput
+-                    } else {
+-                        Status::Closed
+-                    })
++                    // The peer closed only its sending direction. Keep our
++                    // writer alive until the application calls close_notify.
++                    Ok(Status::Closed)
+                 }
+             }
+         })();
+@@ -1185,6 +1182,7 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
+         let alert = match error {
+             ClientError::UnexpectedMessage => 10,
+             ClientError::IllegalParameter => 47,
++            ClientError::Codec(CodecError::InvalidVersion) => 70,
+             ClientError::Codec(
+                 CodecError::InvalidParameter
+                 | CodecError::InvalidName
+diff --git a/crates/tls-client/tests/interop.rs b/crates/tls-client/tests/interop.rs
+index e6ffe6f..408e22a 100644
+--- a/crates/tls-client/tests/interop.rs
++++ b/crates/tls-client/tests/interop.rs
+@@ -343,6 +343,116 @@ fn identity_root_and_expiry_fail_closed() {
+         );
+     }
+ }
++#[test]
++fn peer_half_close_preserves_client_writes_and_key_updates() {
++    for suite in SUITES {
++        for fragment in [1, 7, 65536] {
++            with_pair(
++                suite,
++                NamedGroup::X25519,
++                NamedGroup::X25519,
++                fragment,
++                ClientLimits {
++                    send_records_per_key: 3,
++                    ..ClientLimits::default()
++                },
++                CA,
++                "localhost",
++                NOW,
++                |pair, _| {
++                    pair.established();
++                    let final_response = b"final server bytes";
++                    pair.server.writer().write_all(final_response).unwrap();
++                    pair.server.send_close_notify();
++                    pair.pump().unwrap();
++                    let mut received = [0; 64];
++                    let count = pair.client.read_plaintext(&mut received).unwrap();
++                    assert_eq!(&received[..count], final_response);
++                    pair.pump().unwrap();
++                    pair.client.finish_input().unwrap();
++                    assert_eq!(pair.client_record_count(), 0, "no automatic reply to close");
++
++                    let progress = pair.client.drive(b"ignored after close", &mut []).unwrap();
++                    assert_eq!(progress.status, Status::Closed);
++                    assert_eq!(progress.consumed, 0);
++                    for _ in 0..4 {
++                        let payload = b"remaining client bytes";
++                        while pair.client.write_plaintext(payload).unwrap() == 0 {
++                            pair.pump().unwrap();
++                        }
++                        pair.pump().unwrap();
++                        pair.server
++                            .reader()
++                            .read_exact(&mut received[..payload.len()])
++                            .unwrap();
++                        assert_eq!(&received[..payload.len()], payload);
++                    }
++                    // Four application records and one automatic KeyUpdate.
++                    assert_eq!(pair.client_record_count(), 5);
++                    pair.client.close_notify().unwrap();
++                    assert!(pair.client.write_plaintext(b"closed").is_err());
++                    pair.pump().unwrap();
++                    assert_eq!(pair.client_record_count(), 6);
++                    pair.client.close_notify().unwrap();
++                    pair.pump().unwrap();
++                    assert_eq!(pair.client_record_count(), 6, "close is idempotent");
++                    pair.client.finish_input().unwrap();
++                },
++            );
++        }
++    }
++}
++
++#[test]
++fn invalid_server_hello_legacy_version_sends_protocol_version_alert() {
++    for group in [NamedGroup::X25519, NamedGroup::Secp256r1] {
++        for legacy in [0_u16, 0x0301, 0x0304, 0xffff] {
++            with_pair(
++                SUITES[0],
++                NamedGroup::X25519,
++                group,
++                65536,
++                ClientLimits::default(),
++                CA,
++                "localhost",
++                NOW,
++                |pair, _| {
++                    let mut output = [0; RECORD_BUFFER_SIZE];
++                    let count = pair.client.drain_output(&mut output);
++                    pair.server
++                        .read_tls(&mut Cursor::new(&output[..count]))
++                        .unwrap();
++                    pair.server.process_new_packets().unwrap();
++                    let mut flight = Vec::new();
++                    while pair.server.wants_write() {
++                        pair.server.write_tls(&mut flight).unwrap();
++                    }
++                    assert_eq!(&flight[..3], &[22, 3, 3]);
++                    assert_eq!(flight[5], 2);
++                    let end = 5 + usize::from(u16::from_be_bytes([flight[3], flight[4]]));
++                    flight[9..11].copy_from_slice(&legacy.to_be_bytes());
++                    assert_eq!(
++                        pair.client.drive(&flight[..end], &mut []).unwrap().status,
++                        Status::NeedWork
++                    );
++                    assert!(matches!(
++                        pair.client.drive(&[], &mut []),
++                        Err(ClientError::Codec(_))
++                    ));
++                    assert!(!pair.client.is_established());
++                    let count = pair.client.drain_output(&mut output);
++                    assert_eq!(&output[..count], &[21, 3, 3, 0, 2, 2, 70]);
++                    assert_eq!(pair.client.drain_output(&mut output), 0);
++                    assert!(matches!(
++                        pair.client.drive(&[], &mut []),
++                        Err(ClientError::Failed)
++                    ));
++                },
++            );
++        }
++    }
++}
++
+ #[test]
+ fn close_notify_and_unclean_eof() {
+     with_pair(
+@@ -733,9 +843,12 @@ fn authenticated_user_canceled_is_ignored_until_close_notify() {
+             pair.client.finish_input().unwrap();
+             assert_eq!(
+                 pair.client_record_count(),
+-                1,
+-                "close_notify is reciprocated once"
++                0,
++                "peer close preserves the sending direction"
+             );
++            pair.client.close_notify().unwrap();
++            pair.pump().unwrap();
++            assert_eq!(pair.client_record_count(), 1);
+         },
+     );
+ }
+diff --git a/crates/tls-core/src/hello.rs b/crates/tls-core/src/hello.rs
+index 4e57c74..49437ba 100644
+--- a/crates/tls-core/src/hello.rs
++++ b/crates/tls-core/src/hello.rs
+@@ -9,6 +9,7 @@ pub enum CodecError {
+     Truncated,
+     InvalidLength,
+     InvalidParameter,
++    InvalidVersion,
+     InvalidName,
+     UnsupportedExtension,
+     DuplicateExtension,
+@@ -298,12 +299,13 @@ fn seen(mask: &mut u8, bit: u8) -> Result<(), CodecError> {
+     Ok(())
+ }
+ /// Parse a complete ServerHello body; version selection comes solely from the
+-/// required0304 supported_versions, legacy_version ignored perRFC9846§4.3.1.
++/// required0304 supported_versions. The legacy field must still be0303 under
++/// RFC9846§4.2.3; it is not used to select the negotiated version (§4.3.1).
+ /// Only43/51 are supported normally; HRR additionally permits44cookie. Cookie-only
+ /// HRR is accepted; endpoint checks retry policy/offered values/session equality.
+ pub fn parse_server_hello(body: &[u8]) -> Result<ServerHello<'_>, CodecError> {
+     let mut reader = Reader::new(body);
+-    let _legacy = reader.u16()?;
++    let legacy_version = reader.u16()?;
+     let random: &[u8; 32] = reader
+         .take(32)?
+         .try_into()
+@@ -372,6 +374,9 @@ pub fn parse_server_hello(body: &[u8]) -> Result<ServerHello<'_>, CodecError> {
+     {
+         return Err(CodecError::MissingExtension);
+     }
++    if legacy_version != 0x0303 {
++        return Err(CodecError::InvalidVersion);
++    }
+     Ok(result)
+ }
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+diff --git a/crates/tls-core/tests/hello.rs b/crates/tls-core/tests/hello.rs
+index 56cc4ce..13e7093 100644
+--- a/crates/tls-core/tests/hello.rs
++++ b/crates/tls-core/tests/hello.rs
+@@ -112,11 +112,23 @@ fn server_hello_limits_version_selection_duplicates_and_placement() {
+     let parsed = parse_server_hello(&body).unwrap();
+     assert_eq!(parsed.session_id, &[1, 2, 3]);
+     assert!(parsed.cookie.is_none());
+-    // RFC9846 requires ignoring legacy_version when supported_versions exists.
+-    for legacy in [0, 0x0301, 0x0303, 0xffff] {
+-        let mut changed = body.clone();
+-        changed[..2].copy_from_slice(&u16::try_from(legacy).unwrap().to_be_bytes());
+-        assert!(parse_server_hello(&changed).is_ok());
++    // supported_versions selects TLS1.3, but §4.2.3 also requires legacy0303.
++    for retry in [false, true] {
++        let key = if retry {
++            extension(51, &[0, 23])
++        } else {
++            key.clone()
++        };
++        let body = server_hello(retry, &[versions.clone(), key]);
++        assert!(parse_server_hello(&body).is_ok());
++        for legacy in [0_u16, 0x0301, 0x0304, 0xffff] {
++            let mut changed = body.clone();
++            changed[..2].copy_from_slice(&legacy.to_be_bytes());
++            assert_eq!(
++                parse_server_hello(&changed),
++                Err(CodecError::InvalidVersion)
++            );
++        }
+     }
+     for extensions in [
+         vec![versions.clone(), versions.clone(), key.clone()],
+diff --git a/crates/tls-core/tests/transcript.rs b/crates/tls-core/tests/transcript.rs
+index 6dc46da..f368133 100644
+--- a/crates/tls-core/tests/transcript.rs
++++ b/crates/tls-core/tests/transcript.rs
+@@ -140,7 +140,9 @@ fn hrr_rewrites_exact_encoded_history_for_both_hashes() {
+ }
+ 
+ #[test]
+-fn hrr_legacy_version_is_ignored_after_endpoint_version_selection() {
++fn transcript_hashes_hrr_bytes_without_validating_hello_fields() {
++    // Transcript is a low-level hashing component. The endpoint hello parser
++    // separately rejects non0303 legacy versions before invoking it.
+     for version in [0_u16, 0x0301, 0xffff] {
+         let algorithm = HashAlgorithm::Sha256;
+         let mut transcript = Transcript::new(
+diff --git a/docs/CLIENT_ENGINE.md b/docs/CLIENT_ENGINE.md
+index dadb1d3..f8f7433 100644
+--- a/docs/CLIENT_ENGINE.md
++++ b/docs/CLIENT_ENGINE.md
+@@ -68,7 +68,7 @@ confirm that a socket transmitted them. The caller must preserve that ordering.
+ | `HandshakeProgress` | Continue using consumed/produced counts. |
+ | `HandshakeComplete` | ClientFinished handoff completed; application APIs are available. |
+ | `ApplicationData` | Drain `read_plaintext` before supplying additional records. |
+-| `Closed` | Peer close_notify was processed; drain any queued reciprocal close. |
++| `Closed` | Peer close_notify was processed; receiving is closed, but application writes remain available until local `close_notify()`. |
+ | `Failed` | Terminal; only already-queued alert output may remain. |
+ 
+ Queued output takes priority and consumes no new input. Zero output capacity is
+@@ -123,7 +123,10 @@ NewSessionTicket messages are ignored without interpreting or caching tickets.
+ `user_canceled` is advisory; fatal peer alerts terminate without a response.
+ 
+ `close_notify()` queues a protected close and retires the sending key after
+-sealing. Continue draining output and receiving the peer close. `finish_input()`
++sealing. Continue draining output and receiving the peer close. Receiving the
++peer's close retires only the receiving key and ignores subsequent peer bytes;
++it does not queue a reciprocal close. The application may finish writes (including
++automatic KeyUpdates) before explicitly calling `close_notify()`. `finish_input()`
+ reports clean EOF only after peer close_notify with no incomplete record/message;
+ otherwise it fails as truncation. An error discards pending/partly handed-off
+ output instead of substituting a different record at a consumed nonce. Key,
+diff --git a/docs/CLIENT_INTEROP.md b/docs/CLIENT_INTEROP.md
+index 0f2734a..34d75a2 100644
+--- a/docs/CLIENT_INTEROP.md
++++ b/docs/CLIENT_INTEROP.md
+@@ -27,6 +27,13 @@ bytes under the updated keys. Wrong hostname, unrelated root, expiration and not
+ time must fail closed. Application reads and writes cannot release data before
+ establishment. Clean bidirectional close_notify and unclean EOF are distinct.
+ 
++Peer half-close regressions cover all three suites and 1/7/coalesced-byte
++fragments: final server plaintext is delivered, no close is automatically sent,
++clean receive EOF preserves client writes, an automatic client KeyUpdate is
++accepted by rustls, and explicit client close is idempotent. Mutated native
++ServerHello and HRR messages with legacy versions 0000/0301/0304/ffff fail with
++a single protocol_version alert (70), before establishment.
++
+ Negative cryptographic cases mutate the first real rustls server flight. A
+ ciphertext bit flip must fail record authentication. For CertificateVerify and
+ Finished, a test-only rustls KeyLog object retains the server handshake traffic
+@@ -93,7 +100,7 @@ handshake processing, rather than only a straight-line handshake.
+ 
+ Authenticated alert injections use the same private test-only server application
+ key: warning `user_canceled` is ignored without a reciprocal alert, followed by
+-sequence-one `close_notify` with clean EOF and one reciprocal close. A fatal
++sequence-one `close_notify` with clean EOF and an explicit application close. A fatal
+ peer `handshake_failure` must terminate application access and leave no outgoing
+ response, including via `drain_output`. These are one-way synthetic input cases
+ at real established sessions, not claims that rustls generated those alerts.
+diff --git a/docs/RFC_MATRIX.md b/docs/RFC_MATRIX.md
+index d2d4fbd..1531244 100644
+--- a/docs/RFC_MATRIX.md
++++ b/docs/RFC_MATRIX.md
+@@ -66,6 +66,6 @@ normative sentence has already been implemented or tested.
+ Remaining acceptance gates are server/mTLS, OpenSSL endpoint interoperability,
+ transport/runtime adapters, record_size_limit, resumption, whole endpoint
+ refinement, resource stress, independent security review and controlled fair
+-benchmarks. Thirteen interop tests plus three provider-fault tests support the
++benchmarks. Fifteen interop tests plus three provider-fault tests support the
+ experimental client; they are not a performance comparison, external audit or
+ proof of every requirement in this matrix.

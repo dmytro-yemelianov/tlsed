@@ -184,6 +184,8 @@ pub enum Status {
     HandshakeProgress,
     HandshakeComplete,
     ApplicationData,
+    /// The peer closed its sending direction; local writes remain available
+    /// until the application calls `close_notify`.
     Closed,
     Failed,
 }
@@ -709,14 +711,9 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
                     self.read_secret.take();
                     self.plain_kind = None;
                     zeroize_secret(plain);
-                    if !self.write_closed {
-                        self.close_notify()?;
-                    }
-                    Ok(if self.out_len != 0 {
-                        Status::NeedOutput
-                    } else {
-                        Status::Closed
-                    })
+                    // The peer closed only its sending direction. Keep our
+                    // writer alive until the application calls close_notify.
+                    Ok(Status::Closed)
                 }
             }
         })();
@@ -1185,6 +1182,7 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
         let alert = match error {
             ClientError::UnexpectedMessage => 10,
             ClientError::IllegalParameter => 47,
+            ClientError::Codec(CodecError::InvalidVersion) => 70,
             ClientError::Codec(
                 CodecError::InvalidParameter
                 | CodecError::InvalidName

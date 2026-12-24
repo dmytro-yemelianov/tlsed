@@ -1,0 +1,22 @@
+$ uname -a
+Darwin Matilda-2.local 27.2.0 Darwin Kernel Version 27.2.0: Fri Sep  4 23:29:44 PDT 2026; root:xnu-13432.40.144.0.1~53/RELEASE_ARM64_T8142 arm64
+
+$ sysctl -n machdep.cpu.brand_string
+Apple M5
+
+$ rustc -Vv
+rustc 1.98.1 (48a229cea 2026-09-01)
+binary: rustc
+commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985
+commit-date: 2026-09-01
+host: aarch64-apple-darwin
+release: 1.98.1
+LLVM version: 22.1.8
+
+$ pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=25034851)	100%; charged; 0:00 remaining present: true
+
+$ uptime
+ 0:37  up 1 day, 11:35, 1 user, load averages: 10.65 10.96 9.62
+

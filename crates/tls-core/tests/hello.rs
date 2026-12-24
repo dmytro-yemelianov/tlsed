@@ -112,11 +112,23 @@ fn server_hello_limits_version_selection_duplicates_and_placement() {
     let parsed = parse_server_hello(&body).unwrap();
     assert_eq!(parsed.session_id, &[1, 2, 3]);
     assert!(parsed.cookie.is_none());
-    // RFC9846 requires ignoring legacy_version when supported_versions exists.
-    for legacy in [0, 0x0301, 0x0303, 0xffff] {
-        let mut changed = body.clone();
-        changed[..2].copy_from_slice(&u16::try_from(legacy).unwrap().to_be_bytes());
-        assert!(parse_server_hello(&changed).is_ok());
+    // supported_versions selects TLS1.3, but §4.2.3 also requires legacy0303.
+    for retry in [false, true] {
+        let key = if retry {
+            extension(51, &[0, 23])
+        } else {
+            key.clone()
+        };
+        let body = server_hello(retry, &[versions.clone(), key]);
+        assert!(parse_server_hello(&body).is_ok());
+        for legacy in [0_u16, 0x0301, 0x0304, 0xffff] {
+            let mut changed = body.clone();
+            changed[..2].copy_from_slice(&legacy.to_be_bytes());
+            assert_eq!(
+                parse_server_hello(&changed),
+                Err(CodecError::InvalidVersion)
+            );
+        }
     }
     for extensions in [
         vec![versions.clone(), versions.clone(), key.clone()],

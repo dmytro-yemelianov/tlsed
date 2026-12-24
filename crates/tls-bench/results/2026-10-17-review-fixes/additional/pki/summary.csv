@@ -1,0 +1,7 @@
+implementation,workload,direction,payload_bytes,iterations,n,mean_ns,stdev_ns,cv_percent,p50_ns,p95_ns,p99_ns,gib_per_s
+tls_pki_strict_key_usage,pki_invalid_signature,server_identity,432,256,600,6951488.48,1154303.95,16.61,6836250,7323292,9993583,0.000000
+tls_pki_strict_key_usage,pki_valid,server_identity,432,256,600,7097281.16,279820.99,3.94,7073125,7387125,8074833,0.000000
+tls_pki_strict_key_usage,pki_wrong_name,server_identity,432,256,600,7107385.88,203726.08,2.87,7090667,7456458,7845792,0.000000
+webpki_native_policy,pki_invalid_signature,server_identity,432,256,600,6947157.38,1015069.96,14.61,6844375,7264667,9202125,0.000000
+webpki_native_policy,pki_valid,server_identity,432,256,600,6918151.66,874783.25,12.64,6850958,7215000,8391083,0.000000
+webpki_native_policy,pki_wrong_name,server_identity,432,256,600,6885890.25,222449.53,3.23,6879250,7135833,7752209,0.000000

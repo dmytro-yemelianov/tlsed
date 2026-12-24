@@ -9,6 +9,7 @@ pub enum CodecError {
     Truncated,
     InvalidLength,
     InvalidParameter,
+    InvalidVersion,
     InvalidName,
     UnsupportedExtension,
     DuplicateExtension,
@@ -298,12 +299,13 @@ fn seen(mask: &mut u8, bit: u8) -> Result<(), CodecError> {
     Ok(())
 }
 /// Parse a complete ServerHello body; version selection comes solely from the
-/// required0304 supported_versions, legacy_version ignored perRFC9846§4.3.1.
+/// required0304 supported_versions. The legacy field must still be0303 under
+/// RFC9846§4.2.3; it is not used to select the negotiated version (§4.3.1).
 /// Only43/51 are supported normally; HRR additionally permits44cookie. Cookie-only
 /// HRR is accepted; endpoint checks retry policy/offered values/session equality.
 pub fn parse_server_hello(body: &[u8]) -> Result<ServerHello<'_>, CodecError> {
     let mut reader = Reader::new(body);
-    let _legacy = reader.u16()?;
+    let legacy_version = reader.u16()?;
     let random: &[u8; 32] = reader
         .take(32)?
         .try_into()
@@ -371,6 +373,9 @@ pub fn parse_server_hello(body: &[u8]) -> Result<ServerHello<'_>, CodecError> {
         || (is_retry && result.selected_group.is_none() && result.cookie.is_none())
     {
         return Err(CodecError::MissingExtension);
+    }
+    if legacy_version != 0x0303 {
+        return Err(CodecError::InvalidVersion);
     }
     Ok(result)
 }

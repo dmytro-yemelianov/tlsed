@@ -68,7 +68,7 @@ confirm that a socket transmitted them. The caller must preserve that ordering.
 | `HandshakeProgress` | Continue using consumed/produced counts. |
 | `HandshakeComplete` | ClientFinished handoff completed; application APIs are available. |
 | `ApplicationData` | Drain `read_plaintext` before supplying additional records. |
-| `Closed` | Peer close_notify was processed; drain any queued reciprocal close. |
+| `Closed` | Peer close_notify was processed; receiving is closed, but application writes remain available until local `close_notify()`. |
 | `Failed` | Terminal; only already-queued alert output may remain. |
 
 Queued output takes priority and consumes no new input. Zero output capacity is
@@ -123,7 +123,10 @@ NewSessionTicket messages are ignored without interpreting or caching tickets.
 `user_canceled` is advisory; fatal peer alerts terminate without a response.
 
 `close_notify()` queues a protected close and retires the sending key after
-sealing. Continue draining output and receiving the peer close. `finish_input()`
+sealing. Continue draining output and receiving the peer close. Receiving the
+peer's close retires only the receiving key and ignores subsequent peer bytes;
+it does not queue a reciprocal close. The application may finish writes (including
+automatic KeyUpdates) before explicitly calling `close_notify()`. `finish_input()`
 reports clean EOF only after peer close_notify with no incomplete record/message;
 otherwise it fails as truncation. An error discards pending/partly handed-off
 output instead of substituting a different record at a consumed nonce. Key,

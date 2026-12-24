@@ -344,6 +344,116 @@ fn identity_root_and_expiry_fail_closed() {
     }
 }
 #[test]
+fn peer_half_close_preserves_client_writes_and_key_updates() {
+    for suite in SUITES {
+        for fragment in [1, 7, 65536] {
+            with_pair(
+                suite,
+                NamedGroup::X25519,
+                NamedGroup::X25519,
+                fragment,
+                ClientLimits {
+                    send_records_per_key: 3,
+                    ..ClientLimits::default()
+                },
+                CA,
+                "localhost",
+                NOW,
+                |pair, _| {
+                    pair.established();
+                    let final_response = b"final server bytes";
+                    pair.server.writer().write_all(final_response).unwrap();
+                    pair.server.send_close_notify();
+                    pair.pump().unwrap();
+                    let mut received = [0; 64];
+                    let count = pair.client.read_plaintext(&mut received).unwrap();
+                    assert_eq!(&received[..count], final_response);
+                    pair.pump().unwrap();
+                    pair.client.finish_input().unwrap();
+                    assert_eq!(pair.client_record_count(), 0, "no automatic reply to close");
+
+                    let progress = pair.client.drive(b"ignored after close", &mut []).unwrap();
+                    assert_eq!(progress.status, Status::Closed);
+                    assert_eq!(progress.consumed, 0);
+                    for _ in 0..4 {
+                        let payload = b"remaining client bytes";
+                        while pair.client.write_plaintext(payload).unwrap() == 0 {
+                            pair.pump().unwrap();
+                        }
+                        pair.pump().unwrap();
+                        pair.server
+                            .reader()
+                            .read_exact(&mut received[..payload.len()])
+                            .unwrap();
+                        assert_eq!(&received[..payload.len()], payload);
+                    }
+                    // Four application records and one automatic KeyUpdate.
+                    assert_eq!(pair.client_record_count(), 5);
+                    pair.client.close_notify().unwrap();
+                    assert!(pair.client.write_plaintext(b"closed").is_err());
+                    pair.pump().unwrap();
+                    assert_eq!(pair.client_record_count(), 6);
+                    pair.client.close_notify().unwrap();
+                    pair.pump().unwrap();
+                    assert_eq!(pair.client_record_count(), 6, "close is idempotent");
+                    pair.client.finish_input().unwrap();
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_server_hello_legacy_version_sends_protocol_version_alert() {
+    for group in [NamedGroup::X25519, NamedGroup::Secp256r1] {
+        for legacy in [0_u16, 0x0301, 0x0304, 0xffff] {
+            with_pair(
+                SUITES[0],
+                NamedGroup::X25519,
+                group,
+                65536,
+                ClientLimits::default(),
+                CA,
+                "localhost",
+                NOW,
+                |pair, _| {
+                    let mut output = [0; RECORD_BUFFER_SIZE];
+                    let count = pair.client.drain_output(&mut output);
+                    pair.server
+                        .read_tls(&mut Cursor::new(&output[..count]))
+                        .unwrap();
+                    pair.server.process_new_packets().unwrap();
+                    let mut flight = Vec::new();
+                    while pair.server.wants_write() {
+                        pair.server.write_tls(&mut flight).unwrap();
+                    }
+                    assert_eq!(&flight[..3], &[22, 3, 3]);
+                    assert_eq!(flight[5], 2);
+                    let end = 5 + usize::from(u16::from_be_bytes([flight[3], flight[4]]));
+                    flight[9..11].copy_from_slice(&legacy.to_be_bytes());
+                    assert_eq!(
+                        pair.client.drive(&flight[..end], &mut []).unwrap().status,
+                        Status::NeedWork
+                    );
+                    assert!(matches!(
+                        pair.client.drive(&[], &mut []),
+                        Err(ClientError::Codec(_))
+                    ));
+                    assert!(!pair.client.is_established());
+                    let count = pair.client.drain_output(&mut output);
+                    assert_eq!(&output[..count], &[21, 3, 3, 0, 2, 2, 70]);
+                    assert_eq!(pair.client.drain_output(&mut output), 0);
+                    assert!(matches!(
+                        pair.client.drive(&[], &mut []),
+                        Err(ClientError::Failed)
+                    ));
+                },
+            );
+        }
+    }
+}
+
+#[test]
 fn close_notify_and_unclean_eof() {
     with_pair(
         SUITES[0],
@@ -733,9 +843,12 @@ fn authenticated_user_canceled_is_ignored_until_close_notify() {
             pair.client.finish_input().unwrap();
             assert_eq!(
                 pair.client_record_count(),
-                1,
-                "close_notify is reciprocated once"
+                0,
+                "peer close preserves the sending direction"
             );
+            pair.client.close_notify().unwrap();
+            pair.pump().unwrap();
+            assert_eq!(pair.client_record_count(), 1);
         },
     );
 }

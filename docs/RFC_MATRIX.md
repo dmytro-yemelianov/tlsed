@@ -66,6 +66,6 @@ normative sentence has already been implemented or tested.
 Remaining acceptance gates are server/mTLS, OpenSSL endpoint interoperability,
 transport/runtime adapters, record_size_limit, resumption, whole endpoint
 refinement, resource stress, independent security review and controlled fair
-benchmarks. Thirteen interop tests plus three provider-fault tests support the
+benchmarks. Fifteen interop tests plus three provider-fault tests support the
 experimental client; they are not a performance comparison, external audit or
 proof of every requirement in this matrix.

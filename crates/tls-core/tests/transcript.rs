@@ -140,7 +140,9 @@ fn hrr_rewrites_exact_encoded_history_for_both_hashes() {
 }
 
 #[test]
-fn hrr_legacy_version_is_ignored_after_endpoint_version_selection() {
+fn transcript_hashes_hrr_bytes_without_validating_hello_fields() {
+    // Transcript is a low-level hashing component. The endpoint hello parser
+    // separately rejects non0303 legacy versions before invoking it.
     for version in [0_u16, 0x0301, 0xffff] {
         let algorithm = HashAlgorithm::Sha256;
         let mut transcript = Transcript::new(
