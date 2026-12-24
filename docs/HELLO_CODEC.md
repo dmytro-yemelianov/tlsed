@@ -13,7 +13,7 @@ layer; incremental network fragmentation belongs to the existing framers.
 message, including the type-1/u24 header. It emits legacy version 0x0303,
 caller-supplied 32-byte random, session ID, suites and zero compression, then
 supported_versions (TLS 1.3 only), supported_groups, signature_algorithms and
-one key_share. Optional extensions are one DNS SNI, one opaque ALPN protocol,
+one key_share. Optional extensions are signature_algorithms_cert, one DNS SNI, one opaque ALPN protocol,
 and an echoed HRR cookie. No PSK, early_data, tickets, status_request/SCT,
 legacy TLS negotiation, or insecure verification option is emitted.
 

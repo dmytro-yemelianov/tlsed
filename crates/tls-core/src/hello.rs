@@ -26,6 +26,9 @@ pub struct ClientHelloParams<'a> {
     pub suites: &'a [u16],
     pub groups: &'a [u16],
     pub signatures: &'a [u16],
+    /// Schemes accepted in certificates (signature_algorithms_cert). Empty omits
+    /// the extension, so `signatures` then also applies to certificates.
+    pub certificate_signatures: &'a [u16],
     pub key_share_group: u16,
     pub key_share: &'a [u8],
     pub cookie: Option<&'a [u8]>,
@@ -192,6 +195,7 @@ pub fn encode_client_hello(
         || !codes_valid(params.suites)
         || !codes_valid(params.groups)
         || !codes_valid(params.signatures)
+        || !params.certificate_signatures.is_empty() && !codes_valid(params.certificate_signatures)
         || !params.groups.contains(&params.key_share_group)
         || params.key_share.is_empty()
         || params.key_share.len() > 65529
@@ -214,6 +218,9 @@ pub fn encode_client_hello(
         + params.signatures.len() * 2
         + 10
         + params.key_share.len();
+    if !params.certificate_signatures.is_empty() {
+        extensions += 6 + params.certificate_signatures.len() * 2;
+    }
     if let Some(name) = params.server_name {
         extensions += 9 + name.len();
     }
@@ -250,6 +257,10 @@ pub fn encode_client_hello(
     writer.codes(params.groups)?;
     writer.extension(13, 2 + params.signatures.len() * 2)?;
     writer.codes(params.signatures)?;
+    if !params.certificate_signatures.is_empty() {
+        writer.extension(50, 2 + params.certificate_signatures.len() * 2)?;
+        writer.codes(params.certificate_signatures)?;
+    }
     writer.extension(51, 6 + params.key_share.len())?;
     writer.u16(4 + params.key_share.len())?;
     writer.u16(usize::from(params.key_share_group))?;

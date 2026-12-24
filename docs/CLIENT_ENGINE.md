@@ -19,7 +19,11 @@ system roots, read a clock, own sockets or choose a runtime.
 
 DNS/IP SAN identities are supported, with no CN fallback. DNS references send
 SNI; IP references omit it. ALPN is one exact protocol or empty to disable it;
-when enabled, the server must select that protocol. Server-chain validation
+when enabled, the server may select that protocol or omit ALPN, but any other
+selection is fatal. After establishment `alpn()` returns `None` if the server
+omitted it; the application must check this if it requires the protocol.
+ClientHello offers certificate signature schemes separately from CertificateVerify
+schemes, so RSA PKCS#1 is accepted only in certificates. Server-chain validation
 uses the documented strict KeyUsage supplement and explicit
 `RevocationPolicy::NoRevocationData`. Revocation is absent.
 
@@ -47,7 +51,8 @@ no measured zero-allocation or complete native-erasure claim.
 
 The handshake-message cap also bounds the entire Certificate encoding, so the
 effective chain size can be tighter than the separate DER-chain limit. Config
-rejects impossible/unsupported policy, duplicate suites, zero work and a send
+rejects impossible/unsupported policy, duplicate suites, zero work, fewer than nine
+handshake messages (the count for a handshake with HRR) and a send
 cap below two or above an offered suite's maintained bound. A drive step handles
 at most one wire record or one bounded handshake-copy step/message. Record
 decryption and a maintained certificate verification are indivisible operations;

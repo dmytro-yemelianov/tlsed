@@ -55,6 +55,7 @@ fn params<'a>(random: &'a [u8; 32], key: &'a [u8]) -> ClientHelloParams<'a> {
         suites: &[0x1301, 0x1303],
         groups: &[29, 23],
         signatures: &[0x0804, 0x0403, 0x0807],
+        certificate_signatures: &[],
         key_share_group: 29,
         key_share: key,
         cookie: None,
@@ -461,5 +462,26 @@ fn client_invalid_configuration_dns_and_protocol_bounds_are_atomic() {
     assert_eq!(
         encode_client_hello(&p, &mut output),
         Err(CodecError::InvalidLength)
+    );
+}
+
+#[test]
+fn certificate_signature_schemes_are_optional_and_validated() {
+    let random = [1; 32];
+    let key = [7; 32];
+    let mut plain = [0; 1024];
+    let base = encode_client_hello(&params(&random, &key), &mut plain).unwrap();
+    let mut with_certificates = params(&random, &key);
+    with_certificates.certificate_signatures = &[0x0401, 0x0503];
+    let mut output = [0; 1024];
+    let length = encode_client_hello(&with_certificates, &mut output).unwrap();
+    assert_eq!(length, base + 10);
+    let expected = [0, 50, 0, 6, 0, 4, 4, 1, 5, 3];
+    assert!(output[..length].windows(10).any(|part| part == expected));
+    assert!(!plain[..base].windows(4).any(|part| part == [0, 50, 0, 6]));
+    with_certificates.certificate_signatures = &[0x0401, 0x0401];
+    assert_eq!(
+        encode_client_hello(&with_certificates, &mut output),
+        Err(CodecError::InvalidParameter)
     );
 }

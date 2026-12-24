@@ -17,8 +17,8 @@ use tls_crypto::{
 };
 use tls_crypto_awslc::AwsLcProvider;
 use tls_pki::{
-    CertificateDer, ChainLimits, OwnedVerifiedServerCert, PkiError, RevocationPolicy, ServerName,
-    ServerVerifier, UnixTime,
+    CERTIFICATE_SIGNATURE_SCHEMES, CertificateDer, ChainLimits, OwnedVerifiedServerCert, PkiError,
+    RevocationPolicy, ServerName, ServerVerifier, UnixTime, WebPkiError,
 };
 use zeroize::Zeroize;
 
@@ -92,7 +92,8 @@ impl ClientConfig {
             || limits.handshake_body < 512
             || limits.handshake_body > 0xffffff
             || limits.handshake_bytes < 512
-            || limits.handshake_messages < 8
+            // CH, HRR, CH, SH, EE, Certificate, CertificateVerify, two Finished.
+            || limits.handshake_messages < 9
             || limits.work_bytes == 0
             || limits.certificates == 0
             || limits.certificates > 32
@@ -216,6 +217,7 @@ pub struct ClientConnection<'a, P: KeyExchangeProvider = AwsLcProvider> {
     phase: u8,
     retried: bool,
     chosen_suite: Option<CipherSuite>,
+    alpn_selected: bool,
     random: [u8; 32],
     ephemeral: Option<P::Ephemeral>,
     transcript256: Option<Transcript<P::Hasher>>,
@@ -319,6 +321,7 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
             phase: 0,
             retried: false,
             chosen_suite: None,
+            alpn_selected: false,
             random,
             ephemeral: Some(ephemeral),
             transcript256,
@@ -358,8 +361,10 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
     pub fn retried(&self) -> bool {
         self.retried
     }
+    /// The offered protocol once the server selected it. `None` after establishment
+    /// means no ALPN agreement; the application decides whether to continue.
     pub fn alpn(&self) -> Option<&[u8]> {
-        if self.is_established() && !self.config.alpn.is_empty() {
+        if self.is_established() && self.alpn_selected {
             Some(&self.config.alpn)
         } else {
             None
@@ -435,6 +440,7 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
                 suites: &codes[..self.config.suites.len()],
                 groups: &GROUPS,
                 signatures: &SIGNATURES,
+                certificate_signatures: &CERTIFICATE_SIGNATURE_SCHEMES,
                 key_share_group: ephemeral.group().wire_code(),
                 key_share: ephemeral.public_key(),
                 cookie,
@@ -582,7 +588,15 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
                     16384
                 };
                 let Parse::Complete { value, .. } =
-                    parse_header(&buffer[..5], WireLimits::new(kind, limit)?)?
+                    parse_header(&buffer[..5], WireLimits::new(kind, limit)?).map_err(|error| {
+                        // Bad ciphertext framing is a deprotection failure, unlike
+                        // an unexpected plaintext record type or length.
+                        if kind == RecordKind::Ciphertext {
+                            ClientError::Protected(ProtectedError::Wire(error))
+                        } else {
+                            ClientError::Core(error)
+                        }
+                    })?
                 else {
                     return Err(ClientError::Failed);
                 };
@@ -629,7 +643,7 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
     fn process_record(&mut self, record: &[u8]) -> Result<Status, ClientError> {
         if record[0] == 20 {
             if record[5..] != [1] {
-                return Err(ClientError::IllegalParameter);
+                return Err(ClientError::UnexpectedMessage);
             }
             return Ok(Status::HandshakeProgress);
         }
@@ -784,17 +798,16 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
             2 => self.server_hello(message),
             8 => {
                 let extensions = hello::parse_encrypted_extensions(message.body)?;
-                let expected_alpn = if self.config.alpn.is_empty() {
-                    None
-                } else {
-                    Some(self.config.alpn.as_slice())
-                };
-                if extensions.alpn != expected_alpn
+                // A server may omit ALPN (RFC7301), but may select only our offer.
+                if extensions
+                    .alpn
+                    .is_some_and(|name| self.config.alpn.is_empty() || name != self.config.alpn)
                     || extensions.server_name_ack
                         && !matches!(self.reference, ServerName::DnsName(_))
                 {
                     return Err(ClientError::IllegalParameter);
                 }
+                self.alpn_selected = extensions.alpn.is_some();
                 // supported_groups is a server capability hint, not a selected
                 // group; every actual selection is checked in ServerHello/HRR.
                 self.append_transcript(message.encoded)?;
@@ -1199,10 +1212,17 @@ impl<'a, P: KeyExchangeProvider> ClientConnection<'a, P> {
             ClientError::Codec(_) | ClientError::Handshake(_) | ClientError::Truncated => 50,
             ClientError::Pki(_) if self.phase == 3 => 51,
             ClientError::Schedule(_) if self.phase == 4 => 51,
+            ClientError::Pki(PkiError::WebPki(
+                WebPkiError::CertExpired { .. } | WebPkiError::CertNotValidYet { .. },
+            )) => 45,
+            ClientError::Pki(PkiError::WebPki(WebPkiError::UnknownIssuer)) => 48,
             ClientError::Pki(_) => 42,
             ClientError::Core(tls_core::Error::RecordOverflow)
             | ClientError::Protected(ProtectedError::Wire(tls_core::Error::RecordOverflow)) => 22,
-            ClientError::Protected(ProtectedError::InvalidInner) => 10,
+            ClientError::Protected(ProtectedError::InvalidInner)
+            | ClientError::Core(tls_core::Error::UnexpectedType | tls_core::Error::InvalidLength) => {
+                10
+            }
             ClientError::Crypto(CryptoError::InvalidKey | CryptoError::InvalidLength) => 47,
             ClientError::Crypto(
                 CryptoError::BackendFailure
