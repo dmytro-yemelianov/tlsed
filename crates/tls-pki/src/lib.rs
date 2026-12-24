@@ -143,6 +143,12 @@ static CERTIFICATE_SIGNATURE_ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] 
     webpki::aws_lc_rs::RSA_PSS_2048_8192_SHA512_LEGACY_KEY,
 ];
 
+/// TLS code points for exactly the certificate signatures accepted above, for
+/// signature_algorithms_cert. PKCS#1 entries must not be used in CertificateVerify.
+pub const CERTIFICATE_SIGNATURE_SCHEMES: [u16; 10] = [
+    0x0403, 0x0503, 0x0603, 0x0807, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601,
+];
+
 /// Immutable verifier owning explicitly supplied anchors. No system root loading,
 /// name inference, clock access, insecure compatibility flag or network access.
 pub struct ServerVerifier {

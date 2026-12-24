@@ -28,9 +28,9 @@ requires exactly one complete type2 message with the
 specified HRR random sentinel. The endpoint must first validate all remaining
 hello fields, selected cipher, supported versions/group, extensions and the
 required ClientHello2 changes. Ordinary `append` rejects the HRR sentinel.
-With a selected supported_versions0304, the endpoint ignores ServerHello's
-legacy_version as RFC9846 §4.3.1 requires; transcript hashing still includes
-those exact received legacy bytes. Writers emit0303.
+The endpoint's hello parser rejects a legacy_version other than0303 (RFC9846
+§4.2.3) before calling this method. The transcript itself does not check that
+field; it hashes the exact received bytes. Writers emit0303.
 
 The method snapshots Hash(ClientHello1), resets the provider context, and hashes:
 

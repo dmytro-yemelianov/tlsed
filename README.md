@@ -52,10 +52,11 @@ cargo run --locked --release -p tls-bench -- --samples 30 --bulk-records 256
 
 ## Assurance
 
-Lean checks 147 model theorems and 21 linked theorems about six translated Rust
+Lean checks 147 model theorems and 24 linked theorems about seven translated Rust
 guards. This includes minimum record count under fixed positive
 capacity, checked handshake/inner-record lengths, and exact bounded HKDF-label
-size with its mandatory-format footprint, and exact client phase transitions.
+size with its mandatory-format footprint, exact client phase transitions, and the
+inner-plaintext last-nonzero scan.
 New byte-memory models prove completed-read wipe redundancy and clean backing
 for an active ciphertext prefix. A further public-wire model proves byte-loop/fill
 equality and minimal changed-byte support under a live zero-state contract.

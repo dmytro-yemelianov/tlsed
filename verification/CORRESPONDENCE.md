@@ -23,9 +23,10 @@ are evaluated through benchmarks.
 ## Linked production arithmetic and type guards
 
 `aeneas/generated/TlsCore.lean` was generated directly from
-six production helpers, starting with rustc MIR through Charon, then translated
-by Aeneas. Twenty-one audited theorems in `Proof.lean`, `ReassemblyProof.lean`,
-`ProtectedProof.lean`, `KeyScheduleProof.lean` and `ClientProof.lean` cover this scope:
+seven production helpers, starting with rustc MIR through Charon, then translated
+by Aeneas. Twenty-four audited theorems in `Proof.lean`, `ReassemblyProof.lean`,
+`ProtectedProof.lean`, `ScanProof.lean`, `KeyScheduleProof.lean` and
+`ClientProof.lean` cover this scope:
 
 - `schedule::record_count`: zero-capacity rejection, successful checked
   arithmetic, equality to the model, minimum bounded-partition count and fixed
@@ -36,6 +37,9 @@ by Aeneas. Twenty-one audited theorems in `Proof.lean`, `ReassemblyProof.lean`,
   inputs, including both checked-add overflow paths and configured/protocol caps.
 - `protected::valid_content_type`: exact Boolean/model agreement for type and
   content-length restrictions.
+- `protected::last_nonzero`: total correctness of the block-skipping scan against
+  the unique `IsLastNonzeroBelow` specification. Equality with Rust `rposition`
+  is tested, not proved.
 - `key_schedule::hkdf_label_encoded_len`: exact Option/model agreement, field
   bounds, overflow-safe additions, rejection and minimum mandatory-format byte
   footprint. Actual encoder slice writes are tested, not translated/refined.
@@ -45,7 +49,7 @@ by Aeneas. Twenty-one audited theorems in `Proof.lean`, `ReassemblyProof.lean`,
   verification evidence and retry-flag writes are outside this scalar proof.
 
 `cd verification/aeneas && lake build` checks this result on Lean 4.31.0 with
-the pinned Aeneas backend and mathlib. All twenty-one theorem dependency audits are
+the pinned Aeneas backend and mathlib. All twenty-four theorem dependency audits are
 subsets of `propext`, `Classical.choice`, and `Quot.sound`. No custom backend assumption
 or proof admission enters these theorem proofs. Translation correctness,
 Charon's MIR extraction and compiler/provider semantics remain trusted;
@@ -69,7 +73,7 @@ lake build
 
 `aeneas/README.md` gives the tool pins and dependency bootstrap commands. The
 [toolchain investigation](../docs/TOOLCHAIN_FEASIBILITY.md) records initial
-discovery. The linked status applies only to the six named pure helpers; full
+discovery. The linked status applies only to the seven named pure helpers; full
 Rust chunk iteration, parsing/reassembly, counter ownership, authentication,
 sealing/decryption, erasure and cryptography are not promoted by these proofs.
 

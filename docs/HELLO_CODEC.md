@@ -13,7 +13,7 @@ layer; incremental network fragmentation belongs to the existing framers.
 message, including the type-1/u24 header. It emits legacy version 0x0303,
 caller-supplied 32-byte random, session ID, suites and zero compression, then
 supported_versions (TLS 1.3 only), supported_groups, signature_algorithms and
-one key_share. Optional extensions are one DNS SNI, one opaque ALPN protocol,
+one key_share. Optional extensions are signature_algorithms_cert, one DNS SNI, one opaque ALPN protocol,
 and an echoed HRR cookie. No PSK, early_data, tickets, status_request/SCT,
 legacy TLS negotiation, or insecure verification option is emitted.
 
@@ -43,9 +43,10 @@ no-PSK profile. HRR additionally permits cookie, including a cookie-only retry.
 TLS 1.3 selected_version 0x0304 is required; compression must be zero and session
 ID is bounded. All supported extension duplicates, unsupported extensions,
 wrong placement, empty shares/cookies, bad vector lengths and trailing bytes fail.
-Version selection ignores legacy_version as RFC 9846 §4.3.1 directs when the
-required supported_versions extension is present; generated ClientHello still
-uses 0x0303. Exact raw share/cookie bytes remain borrowed, never copied/allocated.
+Version selection uses only the required supported_versions extension (RFC 9846
+§4.3.1). Separately, §4.2.3 requires legacy_version to be 0x0303: any other value
+in a ServerHello or HRR returns `InvalidVersion`, which the endpoint maps to a
+`protocol_version` alert. Generated ClientHello also uses 0x0303. Exact raw share/cookie bytes remain borrowed, never copied/allocated.
 
 The endpoint must check selected suite/group against offers and provider policy,
 exact session-ID echo, retry cipher consistency, one-retry limit, cookie cap,

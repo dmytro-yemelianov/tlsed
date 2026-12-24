@@ -15,6 +15,14 @@ on:
         description: "Also time the pre-landing padded baseline (HEAD with prelanding.diff applied)"
         type: boolean
         default: false
+      fragment_sweep:
+        description: "Time each client alone at 16645, 4096 and 1024-byte fragments (server-to-client 16 KiB)"
+        type: boolean
+        default: false
+      cache_test:
+        description: "Copy cost against footprint, and TLS records round-robin over 1-256 connections"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -88,6 +96,39 @@ jobs:
           "$B/verification/experiments/inner-scan-audit/target/release/tlsed-inner-scan-audit" bench 0 \
             > "$RUNNER_TEMP/padded-prelanding.csv"
           git rev-parse HEAD > "$RUNNER_TEMP/baseline-source-head.txt"
+      - name: Fragment sweep, server-to-client 16 KiB per client
+        if: ${{ inputs.fragment_sweep }}
+        run: |
+          FS="$RUNNER_TEMP/fragment-sweep"
+          mkdir -p "$FS"
+          for frag in 16645 4096 1024; do
+            for impl in tlsed rustls; do
+              target/release/client_compare --impl $impl --only bulk-rx-16384 \
+                --samples 60 --bulk-records 256 --fragment $frag \
+                > "$FS/$impl-f$frag.csv" 2> "$FS/$impl-f$frag.err"
+            done
+          done
+      - name: Cache-state test, copy footprint and working set
+        if: ${{ inputs.cache_test }}
+        run: |
+          CT="$RUNNER_TEMP/cache-test"
+          mkdir -p "$CT"
+          for size in 16384 1024; do
+            for mode in dst both; do
+              target/release/copy_footprint --size $size --mode $mode > "$CT/copy-$mode-$size.csv"
+            done
+            target/release/copy_footprint --size $size --mode alias > "$CT/alias-$size.csv"
+          done
+          for rep in 0 1 2; do
+            if [ $((rep % 2)) -eq 0 ]; then order="tlsed rustls"; else order="rustls tlsed"; fi
+            for k in 1 16 64 256; do
+              for impl in $order; do
+                target/release/client_compare --impl $impl --connections $k \
+                  --samples 40 --bulk-records 256 \
+                  > "$CT/ws-$impl-k$k-r$rep.csv" 2> "$CT/ws-$impl-k$k-r$rep.err"
+              done
+            done
+          done
       - name: Save host and results
         run: |
           lscpu > "$RUNNER_TEMP/host-lscpu.txt"
@@ -111,3 +152,13 @@ jobs:
           path: |
             ${{ runner.temp }}/padded-prelanding.csv
             ${{ runner.temp }}/baseline-source-head.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.fragment_sweep }}
+        with:
+          name: fragment-sweep-x86
+          path: ${{ runner.temp }}/fragment-sweep
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.cache_test }}
+        with:
+          name: cache-test-x86
+          path: ${{ runner.temp }}/cache-test

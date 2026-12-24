@@ -34,7 +34,7 @@ See [proof ledger](../verification/PROOF_LEDGER.md) for exact theorem evidence.
 | HKDF labels, hash binding, epoch-specific traffic secrets/IVs | 9846 §7.1–7.3 | provider/key schedule | Typed no-PSK schedule and actual client key installation implemented; RFC8448/SHA384 fixtures, linked label guard and native transition-failure tests; whole refinement pending |
 | Mandatory algorithms/extensions and project defaults | 9846 §9; 9325 §4.3 | config/provider | Client implements three TLS1.3 suites, X25519/P256 and configured signature/extension profile; no complete mandatory-feature/v1 conformance claim |
 | SNI bound to intended peer/application protocol | 6066 §3; 9325 §3.7 | handshake | Client DNS SNI derived from explicit reference identity and checked EE acknowledgment; IP references omit DNS SNI; no caller/peer identity inference |
-| ALPN offered-selection validation, fatal no-overlap behavior | 7301 §3.1–3.2; 9325 §3.8 | handshake | Single configured ALPN requires exact EE selection; native bench/1 interoperability; broader application/server policy pending |
+| ALPN offered-selection validation, fatal no-overlap behavior | 7301 §3.1–3.2; 9325 §3.8 | handshake | Single configured ALPN; EE may omit it (`alpn()` is `None`) but any other selection is fatal; native bench/1 interoperability; broader application/server policy pending |
 | record_size_limit 64..2^14+1 and directional negotiated caps | 8449 §4 | config/record | Pending; global cap is not this extension |
 | 0-RTT anti-replay and application policy | 9846 §2.3, §8; 9325 §3.10 | policy | Disabled; deferred |
 | PSK+ephemeral resumption, tickets/cache bounds | 9846 §4.3.9–4.3.11, §4.7.1 | session | Deferred v1.1 |
@@ -66,6 +66,6 @@ normative sentence has already been implemented or tested.
 Remaining acceptance gates are server/mTLS, OpenSSL endpoint interoperability,
 transport/runtime adapters, record_size_limit, resumption, whole endpoint
 refinement, resource stress, independent security review and controlled fair
-benchmarks. Thirteen interop tests plus three provider-fault tests support the
+benchmarks. Twenty interop tests plus three provider-fault tests support the
 experimental client; they are not a performance comparison, external audit or
 proof of every requirement in this matrix.

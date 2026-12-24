@@ -1,5 +1,17 @@
 # Server-to-client 16 KiB, x86: investigation, 2026-10-15
 
+## Status: closed 2026-10-16
+
+**Conclusions**
+
+1. **The x86 ratio is not a fixed number.** Eight runs on four CPU models give TLSed ÷ rustls of 0.55 (EPYC 9V74), 0.70 (EPYC 7763), 0.99 (EPYC 9V45) and 1.04–1.08 (two Xeons). The number depends on the host and on how many connections the bench uses.
+2. **The 0.56 is a single-connection effect on the EPYC 9V74.** With one connection, rustls takes about twice TLSed's time per record (ratio 0.54). With 16 or more connections the two clients are equal (0.95–0.99). The standard bench uses one connection.
+3. **Where the single-connection time goes (EPYC):** `memmove`/`memcpy` accounts for the whole CPU-time gap (on two 9V74 runs and one 7763 run). AES-GCM does the same work for both clients.
+4. **Ruled out** on the hardware tested: instruction count, simulated cache misses, syscalls, minor page faults, process mode, and 4 KiB aliasing (EPYC 9V74, Xeon 8573C, Mac). Copy cost does rise once the footprint exceeds the caches, but the single-connection penalty occurs with hot buffers, so footprint is not its cause.
+5. **Still open:** why rustls's copies are slow with one connection on the EPYC 9V74, and why the penalty goes away with more connections. Answering this needs a dedicated host, because shared runners cannot be controlled.
+
+**Recommendation for future reports:** state the CPU model and the connection count with every x86 ratio, and do not draw a conclusion from one runner.
+
 ## Result
 
 On x86, the server-to-client 16 KiB ratio (TLSed ÷ rustls) depends on the runner's CPU, and rustls is the side that gets slower. The extra cost is memory copying, not AES-GCM and not process mode. The copy-time gap is measured on one runner (EPYC 7763), and the signature matches on the other slow runners, but those runners were not profiled.
@@ -10,6 +22,8 @@ On x86, the server-to-client 16 KiB ratio (TLSed ÷ rustls) depends on the runne
 | `38709562536` | EPYC 9V74 | 0.558 (0.557–0.562) | not run | 5,363 / 9,631 |
 | `38710051326` | EPYC 7763 | 0.697 | 0.685 (10,962 / 15,989) | 11,121 / 16,010 |
 | `38708921581` | EPYC 9V45 | 0.991 (0.961–0.993) | 1.02 (2,719 / 2,667) | 2,721 / 2,816 |
+| `38712799344` | Xeon Platinum 8370C | 1.042 (1.019–1.061) | not run | 5,403 / 5,222 at 16,645-byte fragments |
+| `38713510313` | EPYC 9V74 (second slow run) | 0.55 (0.545–0.56) | 0.557 (5,331 / 9,562) | 2,318 |
 
 Ratios in the combined column are the median of per-repeat ratios from `comparison.csv`. Per-record values are the medians from the same file, divided by 128 records per sample.
 
@@ -74,12 +88,36 @@ Separate processes, two repeats, TLSed ÷ rustls, server-to-client 16 KiB:
 | 4,096 | 1.08, 1.08 | 0.95, 0.91 |
 | 1,024 | 1.03, 1.01 | 0.84, 0.94 |
 
-Smaller fragments raise rustls's copy volume, but on these two hosts the time ratio stays between 0.84 and 1.08 and shows no trend with fragment size. Copy throughput was not measured on these hosts, so the reason is not established. The large penalty appeared on the slow EPYC runners, where copies are expensive. A sweep on one of those runners would show whether the gap follows the byte counts there, and that needs a dispatch that lands on one.
+Smaller fragments raise rustls's copy volume, but on these two hosts the time ratio stays between 0.84 and 1.08 and shows no trend with fragment size. The same sweep on an x86 runner (Xeon Platinum 8370C, run `38712799344`, `x86-fragment-sweep-xeon-8370c/`) gives TLSed ÷ rustls of 1.035 at 16,645 bytes, 1.052 at 4,096 and 0.948 at 1,024, again with no trend. This runner has parity with rustls at every fragment size, so the byte counts do not produce a penalty there either. Copy throughput was not measured on these hosts, so the reason is not established. The large penalty appeared on the slow EPYC runners, where copies are expensive. A sweep on one of those runners would show whether the gap follows the byte counts there, and that needs a dispatch that lands on one.
+
+## Second EPYC 9V74 run (`38713510313`): memmove again, but bytes do not predict time
+
+This run also had perf and a fragment sweep on a slow EPYC 9V74. It reproduces the mechanism:
+
+- Perf: the total CPU-time gap is 238.6 ms, and `memmove`/`memcpy` accounts for 233.6 ms of it. AES-GCM is nearly the same work for both clients.
+- Separate and combined runs agree again (0.557 and 0.55). Minor faults stay at 146–157 per run.
+
+The fragment sweep on this runner does not follow the byte counts (`x86-epyc-9v74-run5/sweep/`):
+
+| Fragment | TLSed ÷ rustls |
+|---:|---:|
+| 16,645 | 0.557 |
+| 4,096 | 0.656 (single repeat, noisy) |
+| 1,024 | 0.544 |
+
+The shim histogram from `copy-volume/` shows why this is surprising. Copies of 8 KiB or more per record:
+
+| Fragment | rustls copies ≥8 KiB per record | rustls bytes in those copies | TLSed copies ≥8 KiB per record | TLSed bytes |
+|---:|---:|---:|---:|---:|
+| 16,645 | 7 | 98 KB | 5 | 82 KB |
+| 1,024 | 13 | 147 KB | 4 | 66 KB |
+
+So rustls's large-copy volume rises by 50% at 1 KiB, yet its time rises by only about 6% (9.6 µs to 10.2 µs). Copy bytes alone do not set the cost. One explanation is that at small fragments the same buffers are reused and stay in cache, so their copies are cheap. This is a hypothesis; the run does not measure cache state. The single 4,096 repeat is too noisy to read.
 
 ## Open questions
 
 - Why copy throughput on the EPYC 7763 and 9V74 hosts is roughly a third of TLSed's copy throughput on the same host. Rustls's copies may land in cold memory, because it allocates a new buffer per record, but nothing here measures cache state at the copy.
-- The fragment sweep on a slow EPYC runner, to see whether the time gap widens at small fragments as the byte counts predict.
+- Whether copy cost depends on the working set (cache-hot small buffers against cold 16 KiB buffers). The fragment sweep on EPYC 9V74 shows that copy bytes alone do not set the time, so a test that separates cache state from byte count is needed.
 - Profiles of the EPYC 9V74 slow runners, to confirm the copy signature there directly.
 
 ## Other findings
@@ -103,5 +141,7 @@ Smaller fragments raise rustls's copy volume, but on these two hosts the time ra
 - `x86-baseline/`: EPYC 9V74 run (`38709562536`): pre-landing and current padded records, combined primary comparison.
 - `mac-process-check/`: macOS combined and separate runs, three repeats each.
 - `linux-arm64/`: separate-process runs, the padded-record baseline check, cachegrind summaries and strace counts.
+- `x86-fragment-sweep-xeon-8370c/`: the Xeon 8370C run (`38712799344`): bench output, the combined comparison, and the fragment sweep.
+- `x86-epyc-9v74-run5/`: second EPYC 9V74 run (`38713510313`): bench output, deep-dive timings, faults, perf and callgrind reports, and the fragment sweep.
 - `copy-volume/`: the copy-counting shim source, raw runs at each fragment and sample count, and `per-record.txt`.
 - `fragment-sweep/`: separate-process timings on Linux arm64 and macOS at three fragment sizes, two repeats each.

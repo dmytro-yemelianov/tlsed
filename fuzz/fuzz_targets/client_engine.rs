@@ -140,6 +140,11 @@ fn codecs(data: &[u8]) {
         suites: &[0x1301, 0x1302, 0x1303],
         groups: &[0x001d, 0x0017],
         signatures: &[0x0403, 0x0804],
+        certificate_signatures: if byte(data, 0) & 8 == 0 {
+            &[]
+        } else {
+            &[0x0401, 0x0403]
+        },
         key_share_group: 0x001d,
         key_share: &data[..data.len().min(256)],
         cookie: if byte(data, 0) & 4 == 0 {

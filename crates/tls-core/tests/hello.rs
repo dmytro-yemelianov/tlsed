@@ -55,6 +55,7 @@ fn params<'a>(random: &'a [u8; 32], key: &'a [u8]) -> ClientHelloParams<'a> {
         suites: &[0x1301, 0x1303],
         groups: &[29, 23],
         signatures: &[0x0804, 0x0403, 0x0807],
+        certificate_signatures: &[],
         key_share_group: 29,
         key_share: key,
         cookie: None,
@@ -112,11 +113,23 @@ fn server_hello_limits_version_selection_duplicates_and_placement() {
     let parsed = parse_server_hello(&body).unwrap();
     assert_eq!(parsed.session_id, &[1, 2, 3]);
     assert!(parsed.cookie.is_none());
-    // RFC9846 requires ignoring legacy_version when supported_versions exists.
-    for legacy in [0, 0x0301, 0x0303, 0xffff] {
-        let mut changed = body.clone();
-        changed[..2].copy_from_slice(&u16::try_from(legacy).unwrap().to_be_bytes());
-        assert!(parse_server_hello(&changed).is_ok());
+    // supported_versions selects TLS1.3, but §4.2.3 also requires legacy0303.
+    for retry in [false, true] {
+        let key = if retry {
+            extension(51, &[0, 23])
+        } else {
+            key.clone()
+        };
+        let body = server_hello(retry, &[versions.clone(), key]);
+        assert!(parse_server_hello(&body).is_ok());
+        for legacy in [0_u16, 0x0301, 0x0304, 0xffff] {
+            let mut changed = body.clone();
+            changed[..2].copy_from_slice(&legacy.to_be_bytes());
+            assert_eq!(
+                parse_server_hello(&changed),
+                Err(CodecError::InvalidVersion)
+            );
+        }
     }
     for extensions in [
         vec![versions.clone(), versions.clone(), key.clone()],
@@ -449,5 +462,26 @@ fn client_invalid_configuration_dns_and_protocol_bounds_are_atomic() {
     assert_eq!(
         encode_client_hello(&p, &mut output),
         Err(CodecError::InvalidLength)
+    );
+}
+
+#[test]
+fn certificate_signature_schemes_are_optional_and_validated() {
+    let random = [1; 32];
+    let key = [7; 32];
+    let mut plain = [0; 1024];
+    let base = encode_client_hello(&params(&random, &key), &mut plain).unwrap();
+    let mut with_certificates = params(&random, &key);
+    with_certificates.certificate_signatures = &[0x0401, 0x0503];
+    let mut output = [0; 1024];
+    let length = encode_client_hello(&with_certificates, &mut output).unwrap();
+    assert_eq!(length, base + 10);
+    let expected = [0, 50, 0, 6, 0, 4, 4, 1, 5, 3];
+    assert!(output[..length].windows(10).any(|part| part == expected));
+    assert!(!plain[..base].windows(4).any(|part| part == [0, 50, 0, 6]));
+    with_certificates.certificate_signatures = &[0x0401, 0x0401];
+    assert_eq!(
+        encode_client_hello(&with_certificates, &mut output),
+        Err(CodecError::InvalidParameter)
     );
 }

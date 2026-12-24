@@ -9,6 +9,7 @@ pub enum CodecError {
     Truncated,
     InvalidLength,
     InvalidParameter,
+    InvalidVersion,
     InvalidName,
     UnsupportedExtension,
     DuplicateExtension,
@@ -25,6 +26,9 @@ pub struct ClientHelloParams<'a> {
     pub suites: &'a [u16],
     pub groups: &'a [u16],
     pub signatures: &'a [u16],
+    /// Schemes accepted in certificates (signature_algorithms_cert). Empty omits
+    /// the extension, so `signatures` then also applies to certificates.
+    pub certificate_signatures: &'a [u16],
     pub key_share_group: u16,
     pub key_share: &'a [u8],
     pub cookie: Option<&'a [u8]>,
@@ -191,6 +195,7 @@ pub fn encode_client_hello(
         || !codes_valid(params.suites)
         || !codes_valid(params.groups)
         || !codes_valid(params.signatures)
+        || !params.certificate_signatures.is_empty() && !codes_valid(params.certificate_signatures)
         || !params.groups.contains(&params.key_share_group)
         || params.key_share.is_empty()
         || params.key_share.len() > 65529
@@ -213,6 +218,9 @@ pub fn encode_client_hello(
         + params.signatures.len() * 2
         + 10
         + params.key_share.len();
+    if !params.certificate_signatures.is_empty() {
+        extensions += 6 + params.certificate_signatures.len() * 2;
+    }
     if let Some(name) = params.server_name {
         extensions += 9 + name.len();
     }
@@ -249,6 +257,10 @@ pub fn encode_client_hello(
     writer.codes(params.groups)?;
     writer.extension(13, 2 + params.signatures.len() * 2)?;
     writer.codes(params.signatures)?;
+    if !params.certificate_signatures.is_empty() {
+        writer.extension(50, 2 + params.certificate_signatures.len() * 2)?;
+        writer.codes(params.certificate_signatures)?;
+    }
     writer.extension(51, 6 + params.key_share.len())?;
     writer.u16(4 + params.key_share.len())?;
     writer.u16(usize::from(params.key_share_group))?;
@@ -298,12 +310,13 @@ fn seen(mask: &mut u8, bit: u8) -> Result<(), CodecError> {
     Ok(())
 }
 /// Parse a complete ServerHello body; version selection comes solely from the
-/// required0304 supported_versions, legacy_version ignored perRFC9846§4.3.1.
+/// required0304 supported_versions. The legacy field must still be0303 under
+/// RFC9846§4.2.3; it is not used to select the negotiated version (§4.3.1).
 /// Only43/51 are supported normally; HRR additionally permits44cookie. Cookie-only
 /// HRR is accepted; endpoint checks retry policy/offered values/session equality.
 pub fn parse_server_hello(body: &[u8]) -> Result<ServerHello<'_>, CodecError> {
     let mut reader = Reader::new(body);
-    let _legacy = reader.u16()?;
+    let legacy_version = reader.u16()?;
     let random: &[u8; 32] = reader
         .take(32)?
         .try_into()
@@ -371,6 +384,9 @@ pub fn parse_server_hello(body: &[u8]) -> Result<ServerHello<'_>, CodecError> {
         || (is_retry && result.selected_group.is_none() && result.cookie.is_none())
     {
         return Err(CodecError::MissingExtension);
+    }
+    if legacy_version != 0x0303 {
+        return Err(CodecError::InvalidVersion);
     }
     Ok(result)
 }

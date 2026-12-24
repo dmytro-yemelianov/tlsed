@@ -1,0 +1,8 @@
+2026-10-16T21:41:32.151027+00:00
+$ uptime
+ 0:41  up 1 day, 11:40, 1 user, load averages: 6.13 9.35 9.35
+
+$ pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=25034851)	100%; charged; 0:00 remaining present: true
+

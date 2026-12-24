@@ -60,6 +60,14 @@ fn server(
     group: NamedGroup,
     secrets: Arc<Secrets>,
 ) -> rustls::ServerConnection {
+    server_with_alpn(suite, group, secrets, &[b"bench/1"])
+}
+fn server_with_alpn(
+    suite: CipherSuite,
+    group: NamedGroup,
+    secrets: Arc<Secrets>,
+    alpn: &[&[u8]],
+) -> rustls::ServerConnection {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     provider.cipher_suites = vec![match suite {
         CipherSuite::Aes128GcmSha256 => {
@@ -86,7 +94,7 @@ fn server(
         )
         .unwrap();
     config.send_tls13_tickets = 0;
-    config.alpn_protocols = vec![b"bench/1".to_vec()];
+    config.alpn_protocols = alpn.iter().map(|name| name.to_vec()).collect();
     config.key_log = secrets;
     rustls::ServerConnection::new(Arc::new(config)).unwrap()
 }
@@ -312,11 +320,12 @@ fn hello_retry_request_and_key_updates() {
 #[test]
 fn identity_root_and_expiry_fail_closed() {
     let wrong_root = include_bytes!("../../tls-pki/tests/fixtures/ku-root.der");
-    for (root, name, now) in [
-        (CA, "elsewhere.example", NOW),
-        (wrong_root.as_slice(), "localhost", NOW),
-        (CA, "localhost", NOW + 20 * 366 * 86400),
-        (CA, "localhost", NOW - 86400 * 2),
+    use rustls::AlertDescription::{BadCertificate, CertificateExpired, UnknownCA};
+    for (root, name, now, expected) in [
+        (CA, "elsewhere.example", NOW, BadCertificate),
+        (wrong_root.as_slice(), "localhost", NOW, UnknownCA),
+        (CA, "localhost", NOW + 20 * 366 * 86400, CertificateExpired),
+        (CA, "localhost", NOW - 86400 * 2, CertificateExpired),
     ] {
         with_pair(
             SUITES[0],
@@ -337,12 +346,130 @@ fn identity_root_and_expiry_fail_closed() {
                 );
                 assert!(pair.client.write_plaintext(b"rejected").is_err());
                 let mut alert = [0; 128];
-                while pair.client.drain_output(&mut alert) != 0 {}
+                let count = pair.client.drain_output(&mut alert);
+                pair.server
+                    .read_tls(&mut Cursor::new(&alert[..count]))
+                    .unwrap();
+                assert_eq!(
+                    pair.server.process_new_packets().unwrap_err(),
+                    rustls::Error::AlertReceived(expected)
+                );
+                assert_eq!(pair.client.drain_output(&mut alert), 0);
                 assert!(pair.client.drive(&[], &mut alert).is_err());
             },
         );
     }
 }
+#[test]
+fn peer_half_close_preserves_client_writes_and_key_updates() {
+    for suite in SUITES {
+        for fragment in [1, 7, 65536] {
+            with_pair(
+                suite,
+                NamedGroup::X25519,
+                NamedGroup::X25519,
+                fragment,
+                ClientLimits {
+                    send_records_per_key: 3,
+                    ..ClientLimits::default()
+                },
+                CA,
+                "localhost",
+                NOW,
+                |pair, _| {
+                    pair.established();
+                    let final_response = b"final server bytes";
+                    pair.server.writer().write_all(final_response).unwrap();
+                    pair.server.send_close_notify();
+                    pair.pump().unwrap();
+                    let mut received = [0; 64];
+                    let count = pair.client.read_plaintext(&mut received).unwrap();
+                    assert_eq!(&received[..count], final_response);
+                    pair.pump().unwrap();
+                    pair.client.finish_input().unwrap();
+                    assert_eq!(pair.client_record_count(), 0, "no automatic reply to close");
+
+                    let progress = pair.client.drive(b"ignored after close", &mut []).unwrap();
+                    assert_eq!(progress.status, Status::Closed);
+                    assert_eq!(progress.consumed, 0);
+                    for _ in 0..4 {
+                        let payload = b"remaining client bytes";
+                        while pair.client.write_plaintext(payload).unwrap() == 0 {
+                            pair.pump().unwrap();
+                        }
+                        pair.pump().unwrap();
+                        pair.server
+                            .reader()
+                            .read_exact(&mut received[..payload.len()])
+                            .unwrap();
+                        assert_eq!(&received[..payload.len()], payload);
+                    }
+                    // Four application records and one automatic KeyUpdate.
+                    assert_eq!(pair.client_record_count(), 5);
+                    pair.client.close_notify().unwrap();
+                    assert!(pair.client.write_plaintext(b"closed").is_err());
+                    pair.pump().unwrap();
+                    assert_eq!(pair.client_record_count(), 6);
+                    pair.client.close_notify().unwrap();
+                    pair.pump().unwrap();
+                    assert_eq!(pair.client_record_count(), 6, "close is idempotent");
+                    pair.client.finish_input().unwrap();
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_server_hello_legacy_version_sends_protocol_version_alert() {
+    for group in [NamedGroup::X25519, NamedGroup::Secp256r1] {
+        for legacy in [0_u16, 0x0301, 0x0304, 0xffff] {
+            with_pair(
+                SUITES[0],
+                NamedGroup::X25519,
+                group,
+                65536,
+                ClientLimits::default(),
+                CA,
+                "localhost",
+                NOW,
+                |pair, _| {
+                    let mut output = [0; RECORD_BUFFER_SIZE];
+                    let count = pair.client.drain_output(&mut output);
+                    pair.server
+                        .read_tls(&mut Cursor::new(&output[..count]))
+                        .unwrap();
+                    pair.server.process_new_packets().unwrap();
+                    let mut flight = Vec::new();
+                    while pair.server.wants_write() {
+                        pair.server.write_tls(&mut flight).unwrap();
+                    }
+                    assert_eq!(&flight[..3], &[22, 3, 3]);
+                    assert_eq!(flight[5], 2);
+                    let end = 5 + usize::from(u16::from_be_bytes([flight[3], flight[4]]));
+                    flight[9..11].copy_from_slice(&legacy.to_be_bytes());
+                    assert_eq!(
+                        pair.client.drive(&flight[..end], &mut []).unwrap().status,
+                        Status::NeedWork
+                    );
+                    assert!(matches!(
+                        pair.client.drive(&[], &mut []),
+                        Err(ClientError::Codec(_))
+                    ));
+                    assert!(!pair.client.is_established());
+                    let count = pair.client.drain_output(&mut output);
+                    assert_eq!(&output[..count], &[21, 3, 3, 0, 2, 2, 70]);
+                    assert_eq!(pair.client.drain_output(&mut output), 0);
+                    assert!(matches!(
+                        pair.client.drive(&[], &mut []),
+                        Err(ClientError::Failed)
+                    ));
+                },
+            );
+        }
+    }
+}
+
 #[test]
 fn close_notify_and_unclean_eof() {
     with_pair(
@@ -733,9 +860,12 @@ fn authenticated_user_canceled_is_ignored_until_close_notify() {
             pair.client.finish_input().unwrap();
             assert_eq!(
                 pair.client_record_count(),
-                1,
-                "close_notify is reciprocated once"
+                0,
+                "peer close preserves the sending direction"
             );
+            pair.client.close_notify().unwrap();
+            pair.pump().unwrap();
+            assert_eq!(pair.client_record_count(), 1);
         },
     );
 }
@@ -965,4 +1095,132 @@ fn replayed_native_hello_retry_request_is_unexpected_message() {
             assert_eq!(&alert[..n], &[21, 3, 3, 0, 2, 2, 10]);
         },
     );
+}
+
+fn with_default_pair(limits: ClientLimits, group: NamedGroup, f: impl FnOnce(&mut Pair<'_>)) {
+    with_pair(
+        SUITES[0],
+        NamedGroup::X25519,
+        group,
+        65536,
+        limits,
+        CA,
+        "localhost",
+        NOW,
+        |pair, _| f(pair),
+    );
+}
+
+#[test]
+fn malformed_plaintext_records_send_unexpected_message() {
+    for wire in [
+        &[99, 3, 3, 0, 1, 0][..],      // unknown record type
+        &[24, 3, 3, 0, 1, 0],          // heartbeat, never negotiated
+        &[20, 3, 3, 0, 0],             // empty CCS
+        &[20, 3, 3, 0, 2, 1, 1],       // overlong CCS
+        &[20, 3, 3, 0, 1, 2],          // wrong CCS value
+        &[21, 3, 3, 0, 0],             // empty alert
+        &[21, 3, 3, 0, 4, 1, 0, 1, 0], // coalesced alerts
+        &[22, 3, 3, 0, 0],             // empty handshake fragment
+    ] {
+        with_default_pair(ClientLimits::default(), NamedGroup::X25519, |pair| {
+            let mut output = [0; RECORD_BUFFER_SIZE];
+            pair.client.drain_output(&mut output);
+            assert!(pair.client.drive(wire, &mut []).is_err(), "{wire:?}");
+            let count = pair.client.drain_output(&mut output);
+            assert_eq!(&output[..count], &[21, 3, 3, 0, 2, 2, 10], "{wire:?}");
+        });
+    }
+}
+
+#[test]
+fn undecryptable_ciphertext_headers_keep_bad_record_mac() {
+    // Invalid protected framing is a deprotection failure, not a type error.
+    for wire in [&[23, 3, 3, 0, 0][..], &[23, 3, 1, 0, 32]] {
+        with_default_pair(ClientLimits::default(), NamedGroup::X25519, |pair| {
+            pair.established();
+            assert!(pair.client.drive(wire, &mut []).is_err());
+            let mut output = [0; 128];
+            let count = pair.client.drain_output(&mut output);
+            pair.server
+                .read_tls(&mut Cursor::new(&output[..count]))
+                .unwrap();
+            assert_eq!(
+                pair.server.process_new_packets().unwrap_err(),
+                rustls::Error::AlertReceived(rustls::AlertDescription::BadRecordMac)
+            );
+        });
+    }
+}
+
+#[test]
+fn client_hello_offers_certificate_signature_schemes_separately() {
+    with_default_pair(ClientLimits::default(), NamedGroup::X25519, |pair| {
+        let mut output = [0; RECORD_BUFFER_SIZE];
+        let count = pair.client.drain_output(&mut output);
+        let hello = &output[9..count]; // record and handshake headers
+        let mut offset = 34 + 1 + usize::from(hello[34]);
+        offset += 2 + usize::from(u16::from_be_bytes([hello[offset], hello[offset + 1]]));
+        offset += 1 + usize::from(hello[offset]) + 2;
+        let (mut handshake, mut certificate) = (Vec::new(), Vec::new());
+        while offset < hello.len() {
+            let word = |at: usize| u16::from_be_bytes([hello[at], hello[at + 1]]);
+            let (kind, length) = (word(offset), usize::from(word(offset + 2)));
+            let codes = || {
+                (offset + 6..offset + 4 + length)
+                    .step_by(2)
+                    .map(word)
+                    .collect()
+            };
+            match kind {
+                13 => handshake = codes(),
+                50 => certificate = codes(),
+                _ => {}
+            }
+            offset += 4 + length;
+        }
+        // PKCS#1 is mandatory for certificates and forbidden in CertificateVerify.
+        assert!(certificate.contains(&0x0401));
+        assert!(certificate.contains(&0x0503));
+        assert!(!handshake.is_empty());
+        assert!(!handshake.iter().any(|code| code & 0xff == 1));
+    });
+}
+
+#[test]
+fn omitted_alpn_establishes_and_reports_none() {
+    with_default_pair(ClientLimits::default(), NamedGroup::X25519, |pair| {
+        pair.server = server_with_alpn(SUITES[0], NamedGroup::X25519, Arc::default(), &[]);
+        pair.pump().unwrap();
+        assert!(pair.client.is_established());
+        assert_eq!(pair.client.alpn(), None);
+        pair.bulk(1);
+    });
+    with_default_pair(ClientLimits::default(), NamedGroup::X25519, |pair| {
+        assert_eq!(pair.client.alpn(), None);
+        pair.established();
+        assert_eq!(pair.client.alpn(), Some(b"bench/1".as_slice()));
+    });
+}
+
+#[test]
+fn minimum_handshake_message_limit_admits_retry() {
+    let limits = |handshake_messages| ClientLimits {
+        handshake_messages,
+        ..ClientLimits::default()
+    };
+    assert!(matches!(
+        ClientConfig::new(
+            &[CertificateDer::from(CA)],
+            b"",
+            &SUITES,
+            NamedGroup::X25519,
+            limits(8)
+        ),
+        Err(ClientError::InvalidConfig)
+    ));
+    with_default_pair(limits(9), NamedGroup::Secp256r1, |pair| {
+        pair.established();
+        assert!(pair.client.retried());
+    });
 }

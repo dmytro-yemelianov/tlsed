@@ -27,6 +27,13 @@ bytes under the updated keys. Wrong hostname, unrelated root, expiration and not
 time must fail closed. Application reads and writes cannot release data before
 establishment. Clean bidirectional close_notify and unclean EOF are distinct.
 
+Peer half-close regressions cover all three suites and 1/7/coalesced-byte
+fragments: final server plaintext is delivered, no close is automatically sent,
+clean receive EOF preserves client writes, an automatic client KeyUpdate is
+accepted by rustls, and explicit client close is idempotent. Mutated native
+ServerHello and HRR messages with legacy versions 0000/0301/0304/ffff fail with
+a single protocol_version alert (70), before establishment.
+
 Negative cryptographic cases mutate the first real rustls server flight. A
 ciphertext bit flip must fail record authentication. For CertificateVerify and
 Finished, a test-only rustls KeyLog object retains the server handshake traffic
@@ -93,7 +100,7 @@ handshake processing, rather than only a straight-line handshake.
 
 Authenticated alert injections use the same private test-only server application
 key: warning `user_canceled` is ignored without a reciprocal alert, followed by
-sequence-one `close_notify` with clean EOF and one reciprocal close. A fatal
+sequence-one `close_notify` with clean EOF and an explicit application close. A fatal
 peer `handshake_failure` must terminate application access and leave no outgoing
 response, including via `drain_output`. These are one-way synthetic input cases
 at real established sessions, not claims that rustls generated those alerts.
